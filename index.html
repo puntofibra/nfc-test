@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lector NFC</title>
+<style>
+  :root{
+    --bg:#0f1115; --fg:#f2f4f8; --muted:#98a2b3;
+    --card:#181b22; --line:#262b36;
+    --accent:#4f7cff; --ok:#2ecc71; --err:#ff5c5c;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#f6f7fb; --fg:#101418; --muted:#5b6472; --card:#fff; --line:#e3e6ee; }
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    display:flex; flex-direction:column; align-items:center;
+    padding:18px 20px calc(18px + env(safe-area-inset-bottom)); gap:14px;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .top{ width:100%; max-width:420px; display:flex; align-items:center; justify-content:space-between; gap:10px }
+  h1{font-size:16px;font-weight:600;margin:0;letter-spacing:.2px}
+  #fuente{ font-size:12px; color:var(--muted) }
+  #fuente button{
+    background:none;border:0;color:var(--accent);font:inherit;cursor:pointer;padding:0 0 0 6px;text-decoration:underline;
+  }
+  .screen{
+    width:100%; max-width:420px; flex:1; min-height:200px;
+    background:var(--card); border:1px solid var(--line); border-radius:24px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:12px; padding:24px; text-align:center;
+  }
+  #icon{ font-size:min(38vw,170px); line-height:1; }
+  #icon.pop{ animation:pop .45s cubic-bezier(.2,1.4,.4,1); }
+  @keyframes pop{ 0%{transform:scale(.4);opacity:0} 100%{transform:scale(1);opacity:1} }
+  #label{ font-size:20px; font-weight:600; }
+  #raw{ font-size:13px; color:var(--muted); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; word-break:break-all; }
+  .scanning #icon{ animation:pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse{ 0%,100%{opacity:.35;transform:scale(1)} 50%{opacity:1;transform:scale(1.06)} }
+  button.main{
+    font:inherit; font-weight:600; font-size:17px; color:#fff; background:var(--accent);
+    border:0; border-radius:16px; padding:18px 24px; width:100%; max-width:420px;
+    cursor:pointer; transition:transform .08s, background .2s;
+  }
+  button.main:active{ transform:scale(.98) }
+  button.main[disabled]{ background:var(--line); color:var(--muted) }
+  #status{ font-size:14px; color:var(--muted); min-height:20px; text-align:center; max-width:420px }
+  #status.err{ color:var(--err) }
+  #status.ok{ color:var(--ok) }
+  .sim{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:center; font-size:12px; color:var(--muted) }
+  .sim button{
+    font:inherit; font-size:15px; padding:8px 14px; background:transparent;
+    border:1px solid var(--line); color:var(--fg); border-radius:10px; cursor:pointer;
+  }
+</style>
+</head>
+<body>
+
+<div class="top">
+  <h1>Lector NFC</h1>
+  <div id="fuente">…<button id="recargar" hidden>recargar</button></div>
+</div>
+
+<div class="screen" id="screen">
+  <div id="icon">📡</div>
+  <div id="label">Listo</div>
+  <div id="raw"></div>
+</div>
+
+<button class="main" id="btn">Leer etiqueta NFC</button>
+<div id="status">Pulsa el botón y acerca la etiqueta al móvil.</div>
+
+<div class="sim" id="sim"><span>Simular:</span></div>
+
+<!-- La URL de la API vive en api.js para poder cambiarla sin tocar esta página -->
+<script src="api.js"></script>
+<script>
+(function(){
+  "use strict";
+
+  // ── URL de la aplicación web de Apps Script (definida en api.js) ──────────
+  var API_URL = window.API_URL || "";
+
+  // Valores de reserva por si la hoja no responde (móvil sin cobertura, etc.)
+  var MAPA = {
+    "1": { icon:"🙂", label:"Carita" },
+    "2": { icon:"🚗", label:"Coche"  },
+    "3": { icon:"🏠", label:"Casa"   }
+  };
+
+  var iconEl   = document.getElementById("icon");
+  var labelEl  = document.getElementById("label");
+  var rawEl    = document.getElementById("raw");
+  var screenEl = document.getElementById("screen");
+  var statusEl = document.getElementById("status");
+  var fuenteEl = document.getElementById("fuente");
+  var recargar = document.getElementById("recargar");
+  var simEl    = document.getElementById("sim");
+  var btn      = document.getElementById("btn");
+  var scanning = false;
+
+  function setStatus(msg, kind){
+    statusEl.textContent = msg;
+    statusEl.className = kind || "";
+  }
+
+  function show(icon, label, raw){
+    iconEl.textContent  = icon;
+    labelEl.textContent = label;
+    rawEl.textContent   = raw ? "leído: “" + raw + "”" : "";
+    iconEl.classList.remove("pop");
+    void iconEl.offsetWidth;
+    iconEl.classList.add("pop");
+  }
+
+  function handleValue(value){
+    screenEl.classList.remove("scanning");
+    var key = String(value == null ? "" : value).trim();
+    var hit = MAPA[key];
+    if (hit){
+      show(hit.icon, hit.label, key);
+      setStatus("Etiqueta reconocida.", "ok");
+      if (navigator.vibrate) navigator.vibrate(60);
+    } else {
+      show("❓", "Valor no reconocido", key);
+      setStatus("Ese valor no está en la hoja. Añádelo y pulsa «recargar».", "err");
+      if (navigator.vibrate) navigator.vibrate([40,60,40]);
+    }
+  }
+
+  // ── Carga del mapa de iconos desde la hoja ────────────────────────────────
+  function jsonp(url){
+    return new Promise(function(resolve, reject){
+      var nombre = "cb_" + Math.floor(Math.random()*1e9);
+      var script = document.createElement("script");
+      var temporizador = setTimeout(function(){ limpiar(); reject(new Error("timeout")); }, 15000);
+
+      function limpiar(){
+        clearTimeout(temporizador);
+        try { delete window[nombre]; } catch(e){ window[nombre] = undefined; }
+        if (script.parentNode) script.parentNode.removeChild(script);
+      }
+
+      window[nombre] = function(datos){ limpiar(); resolve(datos); };
+      script.onerror = function(){ limpiar(); reject(new Error("no se pudo cargar")); };
+      script.src = url + "?callback=" + nombre + "&t=" + Date.now();
+      document.head.appendChild(script);
+    });
+  }
+
+  async function pedirIconos(){
+    // 1) intento normal con fetch
+    try{
+      var r = await fetch(API_URL + "?t=" + Date.now(), { redirect:"follow" });
+      var d = await r.json();
+      if (d && d.iconos) return d.iconos;
+    } catch(e){ /* CORS o sin red: probamos JSONP */ }
+    // 2) plan B: JSONP (inmune a CORS)
+    var d2 = await jsonp(API_URL);
+    if (d2 && d2.iconos) return d2.iconos;
+    throw new Error("respuesta vacía");
+  }
+
+  function pintarSimuladores(){
+    simEl.innerHTML = "<span>Simular:</span>";
+    Object.keys(MAPA).forEach(function(k){
+      var b = document.createElement("button");
+      b.textContent = k + " " + MAPA[k].icon;
+      b.addEventListener("click", function(){ handleValue(k); });
+      simEl.appendChild(b);
+    });
+  }
+
+  async function cargarIconos(){
+    fuenteEl.firstChild.nodeValue = "cargando hoja…";
+    recargar.hidden = true;
+    if (!API_URL){
+      fuenteEl.firstChild.nodeValue = "sin API · valores fijos";
+      pintarSimuladores();
+      return;
+    }
+    try{
+      var iconos = await pedirIconos();
+      if (Object.keys(iconos).length){
+        MAPA = iconos;
+        fuenteEl.firstChild.nodeValue = "hoja ✓ (" + Object.keys(MAPA).length + ")";
+      } else {
+        fuenteEl.firstChild.nodeValue = "hoja vacía";
+      }
+    } catch(e){
+      fuenteEl.firstChild.nodeValue = "sin conexión · valores fijos";
+    }
+    recargar.hidden = false;
+    pintarSimuladores();
+  }
+
+  recargar.addEventListener("click", cargarIconos);
+
+  // ── Lectura NFC ───────────────────────────────────────────────────────────
+  function leerMensaje(message){
+    for (var i = 0; i < message.records.length; i++){
+      var r = message.records[i];
+      try {
+        if (r.recordType === "text"){
+          return new TextDecoder(r.encoding || "utf-8").decode(r.data);
+        }
+        if (r.recordType === "url" || r.recordType === "absolute-url"){
+          return new TextDecoder().decode(r.data);
+        }
+        if (r.recordType === "mime" && /text|json/.test(r.mediaType || "")){
+          return new TextDecoder().decode(r.data);
+        }
+      } catch(e){ /* siguiente registro */ }
+    }
+    if (message.records.length){
+      try { return new TextDecoder().decode(message.records[0].data); } catch(e){}
+    }
+    return "";
+  }
+
+  btn.addEventListener("click", async function(){
+    if (scanning) return;
+
+    if (!("NDEFReader" in window)){
+      setStatus("Este navegador no soporta Web NFC. Hace falta Chrome en Android, NFC activado y la página abierta por https en una pestaña normal.", "err");
+      return;
+    }
+
+    try{
+      var reader = new NDEFReader();
+      await reader.scan();
+
+      scanning = true;
+      btn.disabled = true;
+      btn.textContent = "Esperando etiqueta…";
+      screenEl.classList.add("scanning");
+      show("📡", "Acerca la etiqueta", "");
+      setStatus("Escaneando… acerca la etiqueta a la parte trasera del móvil.");
+
+      reader.onreading = function(event){
+        handleValue(leerMensaje(event.message));
+      };
+
+      reader.onreadingerror = function(){
+        screenEl.classList.remove("scanning");
+        setStatus("No se ha podido leer la etiqueta. Prueba a acercarla otra vez.", "err");
+      };
+
+    } catch(err){
+      scanning = false;
+      btn.disabled = false;
+      btn.textContent = "Leer etiqueta NFC";
+      screenEl.classList.remove("scanning");
+      var m = (err && err.message) || String(err);
+      if (err && err.name === "NotAllowedError"){
+        m = "Permiso denegado, o la página está dentro de un iframe. Acepta el permiso de NFC y abre la URL en una pestaña normal.";
+      } else if (err && err.name === "NotSupportedError"){
+        m = "NFC no disponible: actívalo en los ajustes del móvil.";
+      }
+      setStatus("Error: " + m, "err");
+    }
+  });
+
+  cargarIconos();
+})();
+</script>
+</body>
+</html>
